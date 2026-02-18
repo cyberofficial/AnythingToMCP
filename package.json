@@ -1,0 +1,20 @@
+{
+  "name": "anything-to-mcp",
+  "version": "1.0",
+  "description": "Universal MCP server for documentation with support for all text-based file types, intelligent HTML detection, and powerful search capabilities",
+  "type": "module",
+  "main": "build/index.js",
+  "scripts": {
+    "build": "tsc && node -e \"require('fs').chmodSync('build/index.js', '755')\"",
+    "watch": "tsc --watch"
+  },
+  "keywords": ["mcp", "documentation", "universal", "search", "html", "docs", "llm"],
+  "author": "",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.4"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.7.2"
+  }
+}
