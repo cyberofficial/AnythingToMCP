@@ -73,6 +73,19 @@ const SKIP_HTML_CHECK_EXTENSIONS = new Set([
   'css', 'scss', 'sass', 'less', 'sql',
 ]);
 
+// Common stop words to filter out in word mode searches
+const STOP_WORDS = new Set([
+  'a', 'an', 'and', 'are', 'as', 'at', 'be', 'by', 'for', 'from',
+  'has', 'he', 'in', 'is', 'it', 'its', 'of', 'on', 'that', 'the',
+  'to', 'was', 'were', 'will', 'with', 'the', 'this', 'but', 'they',
+  'have', 'had', 'what', 'when', 'where', 'who', 'which', 'why', 'how',
+  'all', 'each', 'every', 'both', 'few', 'more', 'most', 'other',
+  'some', 'such', 'no', 'nor', 'not', 'only', 'own', 'same', 'so',
+  'than', 'too', 'very', 'can', 'just', 'should', 'now', 'or', 'if',
+  'then', 'else', 'when', 'into', 'through', 'during', 'before', 'after',
+  'above', 'below', 'between', 'under', 'again', 'further', 'once'
+]);
+
 interface DocFile {
   fileName: string;
   fullPath: string;
@@ -80,6 +93,7 @@ interface DocFile {
   category: string;
   containsHtml?: boolean;
   size: number;
+  termFrequencies?: Map<string, number>; // TF-IDF: term frequencies for this document
 }
 
 interface SearchMatch {
@@ -105,6 +119,7 @@ class UniversalDocsServer {
   private server: Server;
   private docsPath: string;
   private indexedFiles: Map<string, DocFile> = new Map();
+  private idfWeights: Map<string, number> = new Map(); // TF-IDF: inverse document frequency weights
 
   constructor() {
     const scriptPath = fileURLToPath(import.meta.url);
@@ -207,7 +222,39 @@ class UniversalDocsServer {
     }
 
     this.indexDirectoryRecursive(this.docsPath, '');
+    this.computeIdfWeights();
     console.error(`Indexed ${this.indexedFiles.size} documentation files`);
+  }
+
+  private extractWords(content: string): string[] {
+    // Extract words from content (alphanumeric + underscore, min 2 chars)
+    const words = content.toLowerCase().match(/[a-z0-9_]{2,}/g);
+    return words || [];
+  }
+
+  private computeIdfWeights(): void {
+    const docCount = this.indexedFiles.size;
+    if (docCount === 0) return;
+
+    const documentFrequencies = new Map<string, number>();
+
+    // Count documents containing each word
+    for (const file of this.indexedFiles.values()) {
+      if (!file.termFrequencies) continue;
+      const uniqueWords = new Set(file.termFrequencies.keys());
+
+      for (const word of uniqueWords) {
+        documentFrequencies.set(word, (documentFrequencies.get(word) || 0) + 1);
+      }
+    }
+
+    // Compute IDF weights: log(N / (df + 1))
+    for (const [word, df] of documentFrequencies) {
+      const idf = Math.log(docCount / (df + 1));
+      this.idfWeights.set(word, idf);
+    }
+
+    console.error(`Computed IDF weights for ${this.idfWeights.size} unique terms`);
   }
 
   private indexDirectoryRecursive(dirPath: string, relativePath: string): void {
@@ -247,16 +294,32 @@ class UniversalDocsServer {
           size: stats.size,
         };
 
-        // Detect HTML content for relevant file types
+        // Detect HTML content for relevant file types and compute term frequencies
+        let fileContent: string | null = null;
         if (HTML_CHECK_EXTENSIONS.has(extension)) {
           try {
-            const content = fs.readFileSync(fullPath, 'utf-8');
-            docFile.containsHtml = this.detectHtmlContent(content, extension);
+            fileContent = fs.readFileSync(fullPath, 'utf-8');
+            docFile.containsHtml = this.detectHtmlContent(fileContent, extension);
           } catch {
             docFile.containsHtml = false;
           }
         } else {
           docFile.containsHtml = false;
+        }
+
+        // Compute term frequencies for TF-IDF (for all text files)
+        try {
+          if (!fileContent) {
+            fileContent = fs.readFileSync(fullPath, 'utf-8');
+          }
+          const words = this.extractWords(fileContent);
+          const termFreq = new Map<string, number>();
+          for (const word of words) {
+            termFreq.set(word, (termFreq.get(word) || 0) + 1);
+          }
+          docFile.termFrequencies = termFreq;
+        } catch {
+          docFile.termFrequencies = new Map();
         }
 
         this.indexedFiles.set(docFile.fullPath, docFile);
@@ -269,17 +332,17 @@ class UniversalDocsServer {
       tools: [
         {
           name: 'get_documentation',
-          description: 'Retrieve a specific documentation file by path. Supports all text-based file types including Markdown, HTML, code files, configs, and more.',
+          description: 'Retrieve the full content of a specific documentation file by its path. Use this when you know the exact file you want to read (e.g., after using search_content or list_directory to discover files). Supports all text-based file types including Markdown, HTML, code files, configs, and more. Returns both content and metadata (file type, category, HTML detection, size).',
           inputSchema: {
             type: 'object',
             properties: {
               path: {
                 type: 'string',
-                description: 'Path to the documentation file including extension, e.g., "bot/api/reference/classes/RootApiException.md" or "config/settings.json"',
+                description: 'Path to the documentation file including extension, relative to the DOCS root. Examples: "api/reference/RootApiException.md", "config/settings.json", "html-docs/tutorial.html"',
               },
               parse_html: {
                 type: 'boolean',
-                description: 'If true and the file contains HTML elements, strips HTML tags and returns plain text. If false, returns raw content unmodified. Default: true',
+                description: 'If true (default) and the file contains HTML elements, strips HTML tags and returns clean plain text for reading. If false, returns raw content with HTML preserved (useful for viewing code examples with embedded HTML).',
                 default: true,
               },
             },
@@ -288,13 +351,13 @@ class UniversalDocsServer {
         },
         {
           name: 'list_directory',
-          description: 'List files and directories in a documentation directory',
+          description: 'List all files and subdirectories within a specific documentation directory. Use this to explore the documentation structure, discover what files are available in a category, or navigate the DOCS folder hierarchy. Returns an array of names (files and directories). Omit path or use "" to list the root DOCS directory.',
           inputSchema: {
             type: 'object',
             properties: {
               path: {
                 type: 'string',
-                description: 'Path to the directory (relative to DOCS root), defaults to root',
+                description: 'Path to the directory relative to DOCS root. Examples: "" (root), "api", "api/reference", "html-docs", "library". Defaults to root if omitted.',
               },
             },
             required: [],
@@ -302,7 +365,7 @@ class UniversalDocsServer {
         },
         {
           name: 'search_content',
-          description: 'Search within the content of all documentation files. Returns line-based context snippets around matches and HTML detection status.',
+          description: 'Search within the actual text content of all documentation files (not just filenames). This is the primary tool for finding information about a topic, concept, or keyword. Returns files containing the query with match counts and optional line-based context snippets. Supports multiple search modes: phrase mode (exact phrase), word boundary matching, AND/OR logic (matchMode), and TF-IDF ranking (scoringMode). Use phraseMode for exact technical terms, matchMode:"all" to require all terms, scoringMode:"tfidf" for technical docs (prioritizes rare terms). For finding files by name only, use search_documentation.',
           inputSchema: {
             type: 'object',
             properties: {
@@ -334,19 +397,36 @@ class UniversalDocsServer {
                 description: 'If true, searches for exact phrase instead of individual words (default: false). Use this to avoid matches on common words like "the", "a", "of".',
                 default: false,
               },
+              matchMode: {
+                type: 'string',
+                description: 'Match mode for word searches: "any" (default, matches any word) or "all" (matches all words with AND logic). Only applies when phraseMode is false.',
+                enum: ['any', 'all'],
+                default: 'any',
+              },
+              wordBoundaries: {
+                type: 'boolean',
+                description: 'If true, matches whole words only (prevents "auth" from matching "authentication"). Default: true.',
+                default: true,
+              },
+              scoringMode: {
+                type: 'string',
+                description: 'Scoring algorithm: "count" (default, raw match count) or "tfidf" (TF-IDF weighting, prioritizes rare terms). Only applies when phraseMode is false.',
+                enum: ['count', 'tfidf'],
+                default: 'count',
+              },
             },
             required: ['query'],
           },
         },
         {
           name: 'search_documentation',
-          description: 'Search across all documentation files by filename and path (case-insensitive)',
+          description: 'Search for documentation files by filename or path (not content). Use this when you want to find files related to a topic by their names — e.g., find all files with "auth" or "config" in the name. Searches both filenames and full directory paths case-insensitively. Returns file paths with metadata (type, category, HTML detection). For searching within file contents, use search_content instead.',
           inputSchema: {
             type: 'object',
             properties: {
               query: {
                 type: 'string',
-                description: 'Search query - matches against file names and full paths (case-insensitive)',
+                description: 'Search term to match against filenames and full paths (case-insensitive). Examples: "auth", "config", "api", "exception", "getting-started".',
               },
             },
             required: ['query'],
@@ -562,11 +642,26 @@ class UniversalDocsServer {
     const linesBefore = (args.linesBefore as number) || 5;
     const linesAfter = (args.linesAfter as number) || 5;
     const phraseMode = (args.phraseMode as boolean) || false;
+    const matchMode = (args.matchMode as string) || 'any';
+    const wordBoundaries = (args.wordBoundaries as boolean) !== false; // default true
+    const scoringMode = (args.scoringMode as string) || 'count'; // 'count' or 'tfidf'
 
-    // Determine search terms based on phraseMode (for response)
-    const responseSearchTerms = phraseMode 
-      ? [query.toLowerCase()]
-      : query.toLowerCase().split(/\s+/).filter((term) => term.length > 0);
+    let searchTerms: string[];
+    let filteredSearchTerms: string[]; // For response display
+    let responseSearchTerms: string[]; // For response display
+
+    if (phraseMode) {
+      // In phrase mode, use exact phrase
+      searchTerms = [query.toLowerCase()];
+      filteredSearchTerms = [query.toLowerCase()];
+      responseSearchTerms = [query.toLowerCase()];
+    } else {
+      // Split query into words and filter stop words
+      const rawTerms = query.toLowerCase().split(/\s+/).filter((term) => term.length > 0);
+      filteredSearchTerms = rawTerms.filter((term) => !STOP_WORDS.has(term));
+      searchTerms = filteredSearchTerms.length > 0 ? filteredSearchTerms : rawTerms;
+      responseSearchTerms = searchTerms;
+    }
 
     const matches: SearchMatch[] = [];
 
@@ -578,40 +673,60 @@ class UniversalDocsServer {
       const content = fs.readFileSync(fullPath, 'utf-8');
       const lowerContent = content.toLowerCase();
 
-      let matchCount: number;
-      let searchTerms: string[];
+      let score: number;
 
       if (phraseMode) {
         // In phrase mode, search for exact phrase
-        const lowerQuery = query.toLowerCase();
-        matchCount = this.countOccurrences(lowerContent, lowerQuery);
-        searchTerms = [lowerQuery];
+        score = this.countOccurrences(lowerContent, searchTerms[0]);
+      } else if (scoringMode === 'tfidf') {
+        // TF-IDF scoring
+        if (wordBoundaries) {
+          score = this.scoreTfidfWordBoundaries(lowerContent, searchTerms);
+        } else {
+          score = this.scoreTfidf(lowerContent, searchTerms);
+        }
+        // For AND mode with TF-IDF, require all terms to have non-zero score
+        if (matchMode === 'all') {
+          const allTermsPresent = searchTerms.every(term => {
+            const tf = wordBoundaries
+              ? this.countOccurrencesWithWordBoundaries(lowerContent, [term], false)
+              : this.countOccurrences(lowerContent, term);
+            return tf > 0;
+          });
+          if (!allTermsPresent) score = 0;
+        }
+      } else if (wordBoundaries) {
+        // Use word boundary matching (count-based)
+        score = this.countOccurrencesWithWordBoundaries(lowerContent, searchTerms, matchMode === 'all');
       } else {
-        // Split query into multiple search terms by spaces
-        searchTerms = query.toLowerCase().split(/\s+/).filter((term) => term.length > 0);
-        matchCount = this.countOccurrencesMultiple(lowerContent, searchTerms);
+        // Use substring matching (legacy behavior)
+        if (matchMode === 'all') {
+          score = this.countOccurrencesAll(lowerContent, searchTerms);
+        } else {
+          score = this.countOccurrencesMultiple(lowerContent, searchTerms);
+        }
       }
 
-      if (matchCount > 0) {
+      if (score > 0) {
         const match: SearchMatch = {
           path: file.fullPath,
           fileType: file.extension,
           category: file.category,
           containsHtml: file.containsHtml || false,
-          matchCount,
+          matchCount: Math.round(score), // Round for display (TF-IDF can be fractional)
         };
 
         if (includeSnippet) {
-          match.snippet = this.extractLineSnippet(content, searchTerms, linesBefore, linesAfter);
+          match.snippet = this.extractLineSnippet(content, searchTerms, linesBefore, linesAfter, wordBoundaries);
         }
 
         matches.push(match);
       }
     }
 
-    // Sort matches by relevance (match count, descending) before applying limit
+    // Sort matches by relevance (score, descending) before applying limit
     matches.sort((a, b) => b.matchCount - a.matchCount);
-    
+
     // Apply limit to sorted results
     const limitedMatches = matches.slice(0, limit);
 
@@ -625,6 +740,9 @@ class UniversalDocsServer {
             query,
             searchTerms: responseSearchTerms,
             phraseMode,
+            matchMode,
+            wordBoundaries,
+            scoringMode,
           }, null, 2),
         },
       ],
@@ -635,7 +753,8 @@ class UniversalDocsServer {
     content: string,
     searchTerms: string[],
     linesBefore: number,
-    linesAfter: number
+    linesAfter: number,
+    wordBoundaries: boolean = true
   ): string {
     const lines = content.split('\n');
     const lowerLines = lines.map((l) => l.toLowerCase());
@@ -646,7 +765,12 @@ class UniversalDocsServer {
 
     for (const term of searchTerms) {
       for (let i = 0; i < lowerLines.length; i++) {
-        if (lowerLines[i].includes(term)) {
+        const line = lowerLines[i];
+        const hasMatch = wordBoundaries
+          ? this.hasWordBoundaryMatch(line, [term])
+          : line.includes(term);
+
+        if (hasMatch) {
           matchLineIndex = i;
           matchedTerm = term;
           break;
@@ -679,20 +803,30 @@ class UniversalDocsServer {
     return snippetLines.join('\n');
   }
 
+  private hasWordBoundaryMatch(line: string, searchTerms: string[]): boolean {
+    // Check if line contains any search term as a whole word
+    const escapedTerms = searchTerms.map((term) =>
+      term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    );
+    const pattern = `\\b(${escapedTerms.join('|')})\\b`;
+    const regex = new RegExp(pattern, 'i');
+    return regex.test(line);
+  }
+
   private countOccurrences(content: string, query: string): number {
     let count = 0;
     let position = 0;
-    
+
     while ((position = content.indexOf(query, position)) !== -1) {
       count++;
       position += query.length;
     }
-    
+
     return count;
   }
 
   private countOccurrencesMultiple(content: string, searchTerms: string[]): number {
-    // Count total occurrences of all search terms
+    // Count total occurrences of all search terms (ANY mode)
     let totalCount = 0;
     for (const term of searchTerms) {
       let position = 0;
@@ -702,6 +836,96 @@ class UniversalDocsServer {
       }
     }
     return totalCount;
+  }
+
+  private countOccurrencesAll(content: string, searchTerms: string[]): number {
+    // Count only if ALL terms are present (AND mode without word boundaries)
+    let minCount = Infinity;
+
+    for (const term of searchTerms) {
+      let count = 0;
+      let position = 0;
+      while ((position = content.indexOf(term, position)) !== -1) {
+        count++;
+        position += term.length;
+      }
+      if (count < minCount) {
+        minCount = count;
+      }
+    }
+
+    return minCount === Infinity ? 0 : minCount;
+  }
+
+  private countOccurrencesWithWordBoundaries(content: string, searchTerms: string[], requireAll: boolean): number {
+    // Match whole words using word boundary regex
+    // Build regex pattern: \b(word1|word2|word3)\b
+    const escapedTerms = searchTerms.map((term) =>
+      term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    );
+    const pattern = `\\b(${escapedTerms.join('|')})\\b`;
+    const regex = new RegExp(pattern, 'gi');
+
+    if (requireAll) {
+      // AND mode: all terms must be present, return minimum count
+      let minCount = Infinity;
+
+      for (const term of searchTerms) {
+        const termPattern = `\\b${term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`;
+        const termRegex = new RegExp(termPattern, 'gi');
+        const matches = content.match(termRegex);
+        const count = matches ? matches.length : 0;
+
+        if (count < minCount) {
+          minCount = count;
+        }
+      }
+
+      return minCount === Infinity ? 0 : minCount;
+    } else {
+      // ANY mode: count all word boundary matches
+      const matches = content.match(regex);
+      return matches ? matches.length : 0;
+    }
+  }
+
+  // TF-IDF scoring method
+  private scoreTfidf(content: string, searchTerms: string[]): number {
+    const lowerContent = content.toLowerCase();
+    let score = 0;
+
+    for (const term of searchTerms) {
+      // Term frequency in this document
+      const tf = this.countOccurrences(lowerContent, term);
+      if (tf === 0) continue;
+
+      // Inverse document frequency (pre-computed)
+      const idf = this.idfWeights.get(term) || 0;
+
+      // TF-IDF score: tf * idf
+      score += tf * idf;
+    }
+
+    return score;
+  }
+
+  // TF-IDF scoring with word boundaries
+  private scoreTfidfWordBoundaries(content: string, searchTerms: string[]): number {
+    let score = 0;
+
+    for (const term of searchTerms) {
+      // Term frequency with word boundaries
+      const tf = this.countOccurrencesWithWordBoundaries(content, [term], false);
+      if (tf === 0) continue;
+
+      // Inverse document frequency (pre-computed)
+      const idf = this.idfWeights.get(term) || 0;
+
+      // TF-IDF score: tf * idf
+      score += tf * idf;
+    }
+
+    return score;
   }
 
   private extractSnippet(content: string, query: string, contextLength: number): string {

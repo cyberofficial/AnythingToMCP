@@ -21,6 +21,7 @@ AnythingToMCP turns any `DOCS` folder into a searchable knowledge base for AI as
 - **HTML Parsing Option** - Choose between clean plain text or raw HTML preservation
 - **Phrase Mode Search** - Search for exact phrases to avoid common word noise
 - **Line-Based Context** - Returns contextual snippets around search matches
+- **Advanced Search Modes** - Word boundary matching, AND/OR logic (matchMode), and TF-IDF ranking (scoringMode) for precision search
 
 ## Quick Start
 

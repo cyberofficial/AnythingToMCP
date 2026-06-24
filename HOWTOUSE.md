@@ -280,6 +280,9 @@ Searches within the actual content of all documentation files. Returns line-base
 | `linesBefore`    | number  | No       | Number of lines to show before matching line (default: 5) |
 | `linesAfter`     | number  | No       | Number of lines to show after matching line (default: 5) |
 | `phraseMode`     | boolean | No       | If true, searches for exact phrase (default: false) |
+| `matchMode`      | string  | No       | Match mode for word searches: "any" (default, matches any word) or "all" (matches all words with AND logic). Only applies when phraseMode is false. |
+| `wordBoundaries` | boolean | No       | If true, matches whole words only (prevents "auth" from matching "authentication"). Default: true. |
+| `scoringMode`    | string  | No       | Scoring algorithm: "count" (default, raw match count) or "tfidf" (TF-IDF weighting, prioritizes rare terms). Only applies when phraseMode is false. |
 
 **Behavior:**
 - Searches within actual file content (not just filenames)
@@ -298,6 +301,35 @@ Searches within the actual content of all documentation files. Returns line-base
   - Perfect for precise searches, technical terms, code snippets
   - Eliminates noise from common words
 
+**Match Mode:**
+- `matchMode: "any"` (default) - Files match if they contain ANY of the search terms (OR logic)
+  - Query: "api server error" → finds files with "api" OR "server" OR "error"
+  - Good for broad searches when any term is relevant
+- `matchMode: "all"` - Files match only if they contain ALL of the search terms (AND logic)
+  - Query: "api server error" → only finds files that have "api" AND "server" AND "error"
+  - Good for narrowing results when all terms must be present
+- Only applies when `phraseMode: false`
+
+**Word Boundaries:**
+- `wordBoundaries: true` (default) - Matches whole words only using word boundary regex
+  - Prevents partial matches like "auth" matching "authentication" or "authorization"
+  - Recommended for most searches to avoid false positives
+- `wordBoundaries: false` - Uses substring matching (legacy behavior)
+  - "auth" will match "authentication", "authorization", etc.
+  - Useful when searching for partial terms or code snippets where word boundaries aren't desired
+
+**Scoring Mode (TF-IDF):**
+- `scoringMode: "count"` (default) - Ranks results by raw match count (number of occurrences)
+  - Simple, fast, good for broad searches
+  - Large files with many mentions of common terms rank higher
+- `scoringMode: "tfidf"` - Uses TF-IDF (Term Frequency-Inverse Document Frequency) weighting
+  - Prioritizes documents where search terms are *relatively rare* across the corpus
+  - Technical terms (e.g., "ctypes", "asyncio") get higher weights than common words
+  - The actual documentation for a topic ranks higher than files that merely mention it
+  - Example: Searching "ctypes library" with TF-IDF ranks the ctypes library docs first; count mode ranks the changelog (which mentions ctypes many times) first
+  - Recommended for technical documentation repositories with 100+ files
+- Only applies when `phraseMode: false`
+
 **Returns:**
 ```json
 {
@@ -314,7 +346,10 @@ Searches within the actual content of all documentation files. Returns line-base
   "total": 1,
   "query": "api call request",
   "searchTerms": ["api", "call", "request"],
-  "phraseMode": false
+  "phraseMode": false,
+  "matchMode": "any",
+  "wordBoundaries": true,
+  "scoringMode": "count"
 }
 ```
 
